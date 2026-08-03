@@ -6,6 +6,15 @@ import pandas as pd
 from sklearn.metrics import average_precision_score
 
 
+def _wilson_interval(successes: int, trials: int, z: float = 1.96) -> list[float]:
+    """Return a 95% Wilson interval for a binomial proportion."""
+    proportion = successes / trials
+    denominator = 1 + z**2 / trials
+    center = (proportion + z**2 / (2 * trials)) / denominator
+    margin = z * math.sqrt((proportion * (1 - proportion) + z**2 / (4 * trials)) / trials) / denominator
+    return [round(center - margin, 6), round(center + margin, 6)]
+
+
 def ranking_metrics(scored_labels: pd.DataFrame, fractions: tuple[float, ...] = (0.01, 0.05, 0.10)) -> dict:
     """Evaluate a ranked outreach list against the observed purchase outcome."""
     required = {"customer_id", "purchase_probability", "purchased_in_horizon"}
@@ -31,6 +40,7 @@ def ranking_metrics(scored_labels: pd.DataFrame, fractions: tuple[float, ...] = 
         ranking[f"{int(fraction * 100)}pct"] = {
             "k": k,
             "precision_at_k": round(precision, 6),
+            "precision_ci_95": _wilson_interval(selected_positives, k),
             "recall_at_k": round(selected_positives / positives, 6),
             "lift_at_k": round(precision / base_rate, 4),
         }

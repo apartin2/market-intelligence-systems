@@ -1,6 +1,7 @@
 from pathlib import Path
 
 from ml_intelligence.ingestion import load_olist_transactions, olist_quality_report
+from ml_intelligence.features import build_customer_features
 
 
 OLIST_FIXTURE = Path(__file__).parent / "fixtures" / "olist"
@@ -22,3 +23,11 @@ def test_olist_quality_report_makes_eligibility_visible() -> None:
         "unique_customers": 2,
         "missing_category_lines": 1,
     }
+
+
+def test_order_value_is_aggregated_before_average_order_value() -> None:
+    features = build_customer_features(load_olist_transactions(OLIST_FIXTURE), "2017-10-01T00:00:00Z")
+    customer = features.loc[features.customer_id == "u1"].iloc[0]
+    assert customer.frequency == 1
+    assert customer.monetary_value == 140.0
+    assert customer.average_order_value == 140.0

@@ -67,10 +67,14 @@ Evaluate the outreach ranking on a later, untouched decision date:
   --olist-dir data/raw/olist \
   --train-as-of 2017-10-01T00:00:00Z \
   --test-as-of 2018-01-01T00:00:00Z \
+  --fold "2018-01-01T00:00:00Z|2018-04-01T00:00:00Z" \
+  --fold "2018-04-01T00:00:00Z|2018-07-01T00:00:00Z" \
   --output artifacts/olist-backtest.json
 ```
 
-The backtest requires the test cutoff to follow the complete 30-day training-label horizon. It reports the baseline event rate alongside precision, recall, and lift at 1%, 5%, and 10% outreach budgets.
+The backtest requires every test cutoff to follow its complete 30-day training-label horizon. It reports the baseline event rate alongside precision, recall, and lift at 1%, 5%, and 10% outreach budgets. Use predeclared `--fold` pairs to compare performance across multiple forward decision dates.
+
+See [temporal validation and leakage controls](docs/validation.md) for the prediction-time data contract, tested controls, and feature-availability rules.
 
 ## Next Olist use case
 
