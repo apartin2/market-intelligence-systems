@@ -1,5 +1,7 @@
 from pathlib import Path
 
+import pytest
+
 from ml_intelligence.ingestion import load_olist_transactions, olist_quality_report
 from ml_intelligence.features import build_customer_features
 
@@ -31,3 +33,5 @@ def test_order_value_is_aggregated_before_average_order_value() -> None:
     assert customer.frequency == 1
     assert customer.monetary_value == 140.0
     assert customer.average_order_value == 140.0
+    assert customer.orders_last_30d == 1
+    assert customer.category_spend_concentration == pytest.approx(0.706633)

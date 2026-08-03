@@ -76,6 +76,18 @@ The backtest requires every test cutoff to follow its complete 30-day training-l
 
 See [temporal validation and leakage controls](docs/validation.md) for the prediction-time data contract, tested controls, and feature-availability rules.
 
+## Feature ablation
+
+Compare the RFM-style baseline with a predeclared behavioral set (trailing 30/90-day activity, tenure, category-spend concentration, and recent-spend share) using the fixed rolling folds:
+
+```bash
+.venv\Scripts\python -m ml_intelligence.ablation \
+  --olist-dir data/raw/olist \
+  --output artifacts/olist-ablation.json
+```
+
+The behavioral set is evaluated only through pre-cutoff data and is not selected on a single backtest split.
+
 ## Next Olist use case
 
 Delivery-risk intervention is a planned second pillar, not a replacement for propensity. It will predict late-delivery risk at order approval and recommend proactive outreach or escalation. This introduces a distinct operational label while reusing the same source-quality and temporal-validation discipline.
