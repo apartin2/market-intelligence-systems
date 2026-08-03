@@ -1,0 +1,5 @@
+order_id,order_item_id,product_id,price,freight_value
+o1,1,p1,100.0,15.0
+o1,2,p2,20.0,5.0
+o2,1,p_missing,50.0,10.0
+o3,1,p1,30.0,5.0

@@ -2,14 +2,15 @@
 
 A small, reproducible reference system for customer propensity modeling and decision intelligence. It demonstrates the mechanics that often get hidden in notebook-only work: time-aware feature construction, a forward-looking target, persisted model artifacts, and a typed inference API.
 
-The included CSV is synthetic and deliberately small. It lets reviewers run the entire workflow offline. A public-data downloader is included for experimentation, but data is never downloaded automatically during tests or application startup.
+The included CSV is synthetic and deliberately small. It lets reviewers run the entire workflow offline. The production-shaped path uses the [Olist Brazilian E-Commerce dataset](https://www.kaggle.com/datasets/olistbr/brazilian-ecommerce), a multi-table marketplace dataset with orders, customers, line items, payments, products, reviews, sellers, and geolocation.
 
 ## What it does
 
-1. Builds customer features only from transactions before an `as_of` timestamp.
-2. Labels each customer by whether they purchase in the following 30 days.
-3. Fits a logistic-regression baseline.
-4. Assigns a transparent value segment (`high_value` or `developing`) from the score input and serves a segment-level priority decision with model version and reason codes.
+1. Normalizes Olist's order, customer, item, and product tables into a model transaction contract.
+2. Builds customer features only from transactions before an `as_of` timestamp.
+3. Labels each customer by whether they purchase in the following 30 days.
+4. Fits a logistic-regression baseline.
+5. Assigns a transparent value segment (`high_value` or `developing`) from the score input and serves a segment-level priority decision with model version and reason codes.
 
 This is a reference baseline, not a claim of production performance. The synthetic fixture exists for reproducibility, not model-quality reporting.
 
@@ -33,10 +34,32 @@ Then open `http://127.0.0.1:8000/docs` or call:
 curl http://127.0.0.1:8000/v1/segments/high_value/decision
 ```
 
+## Olist data path
+
+Download the public Olist dataset to `data/raw/olist` using the free Kaggle CLI or the dataset's download button. Kaggle may require a free account/API token; do not commit that token. The data directory should contain at least:
+
+```text
+olist_orders_dataset.csv
+olist_order_items_dataset.csv
+olist_customers_dataset.csv
+olist_products_dataset.csv
+```
+
+Train against the relational source with:
+
+```bash
+.venv\Scripts\python -m ml_intelligence.train \
+  --olist-dir data/raw/olist \
+  --as-of 2017-10-01T00:00:00Z \
+  --artifact-dir artifacts
+```
+
+The ingestion step filters to delivered orders, uses `customer_unique_id` rather than order-specific customer IDs, includes freight in line value, maps missing product categories to `unknown`, and emits a source-quality report. See [Olist data notes](docs/olist-data.md) for grain and modeling boundaries.
+
 ## Validation boundary
 
 The feature builder rejects a transaction at or after `as_of`. The training target looks ahead only after that boundary. This is the minimum control needed to prevent obvious temporal leakage; a real dataset should add multiple rolling cutoffs and a final untouched test window.
 
 ## Public data
 
-Use `python -m ml_intelligence.download --url <public-dataset-url> --output data/raw/source.zip` to retrieve an openly licensed source. The command uses only Python's standard library, makes no authenticated requests, and writes a provenance record beside the download. Confirm the dataset license and schema before using it.
+Use `python -m ml_intelligence.download --url <public-dataset-url> --output data/raw/source.zip` to retrieve an openly licensed source and write a provenance record. Confirm the source's license and access requirements before use. Olist's canonical distribution is on Kaggle; its access terms take precedence over any third-party mirror.
