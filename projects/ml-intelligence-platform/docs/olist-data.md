@@ -24,3 +24,4 @@ Only delivered orders with a purchase timestamp and a non-negative line value en
 - The source ends in 2018; it is appropriate for reproducible historical modeling, not current market inference.
 - Olist is an observational marketplace dataset. Propensity is predictive, not causal uplift.
 - A 30-day purchase label is intentionally simple. Later milestones should test rolling cutoffs, category-specific horizons, calibration stability, and customer eligibility rules.
+- Repeat purchase is a rare event in this source. The primary decision metric is therefore precision and recall at a constrained outreach budget, with lift over the observed base rate; accuracy is not meaningful.

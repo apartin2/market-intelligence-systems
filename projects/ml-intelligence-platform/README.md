@@ -14,6 +14,8 @@ The included CSV is synthetic and deliberately small. It lets reviewers run the 
 
 This is a reference baseline, not a claim of production performance. The synthetic fixture exists for reproducibility, not model-quality reporting.
 
+The primary model is intentionally a rare-event propensity problem. Its business value is assessed as a ranked outreach list, using Precision@K, Recall@K, lift@K, and PR-AUC—not accuracy or ROC-AUC alone.
+
 ## Quick start
 
 Requires Python 3.11+.
@@ -55,6 +57,24 @@ Train against the relational source with:
 ```
 
 The ingestion step filters to delivered orders, uses `customer_unique_id` rather than order-specific customer IDs, includes freight in line value, maps missing product categories to `unknown`, and emits a source-quality report. See [Olist data notes](docs/olist-data.md) for grain and modeling boundaries.
+
+## Temporal backtest
+
+Evaluate the outreach ranking on a later, untouched decision date:
+
+```bash
+.venv\Scripts\python -m ml_intelligence.backtest \
+  --olist-dir data/raw/olist \
+  --train-as-of 2017-10-01T00:00:00Z \
+  --test-as-of 2018-01-01T00:00:00Z \
+  --output artifacts/olist-backtest.json
+```
+
+The backtest requires the test cutoff to follow the complete 30-day training-label horizon. It reports the baseline event rate alongside precision, recall, and lift at 1%, 5%, and 10% outreach budgets.
+
+## Next Olist use case
+
+Delivery-risk intervention is a planned second pillar, not a replacement for propensity. It will predict late-delivery risk at order approval and recommend proactive outreach or escalation. This introduces a distinct operational label while reusing the same source-quality and temporal-validation discipline.
 
 ## Validation boundary
 
