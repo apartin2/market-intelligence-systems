@@ -8,7 +8,7 @@ This repository is the architectural hub for a three-project portfolio. It is de
 
 | System | Focus | Demonstrates |
 | --- | --- | --- |
-| [ML Intelligence Platform](docs/portfolio.md#1-ml-intelligence-platform) | Propensity prediction and decisioning | Temporal validation, model operations, explainability |
+| [ML Intelligence Platform](projects/ml-intelligence-platform) | Propensity prediction and decisioning | Temporal validation, model operations, explainability |
 | [Production RAG Platform](docs/portfolio.md#2-production-rag-platform) | Evidence-grounded technical knowledge | Hybrid retrieval, citations, evaluation |
 | [Agent Interoperability Lab](docs/portfolio.md#3-agent-interoperability-lab) | Multi-agent decision workflows | MCP tools, A2A collaboration, observability |
 

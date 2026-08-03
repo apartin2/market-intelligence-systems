@@ -1,13 +1,17 @@
 # Python
 __pycache__/
 *.py[cod]
+*.egg-info/
 .pytest_cache/
+.test-tmp/
 .venv/
 
 # Data and secrets
 data/raw/
 data/processed/
 .env
+artifacts/
+projects/*/artifacts/
 
 # Editors and OS
 .DS_Store

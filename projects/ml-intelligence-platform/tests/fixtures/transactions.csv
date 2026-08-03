@@ -1,0 +1,16 @@
+customer_id,transaction_id,timestamp,quantity,price,category
+c01,t01,2024-01-03T10:00:00Z,2,50,software
+c01,t02,2024-01-25T10:00:00Z,1,100,software
+c02,t03,2024-01-04T10:00:00Z,1,20,training
+c03,t04,2024-01-05T10:00:00Z,5,40,software
+c03,t05,2024-01-22T10:00:00Z,2,40,support
+c04,t06,2024-01-06T10:00:00Z,1,15,training
+c05,t07,2024-01-07T10:00:00Z,4,75,software
+c05,t08,2024-01-24T10:00:00Z,1,75,support
+c06,t09,2024-01-08T10:00:00Z,1,25,training
+c07,t10,2024-01-09T10:00:00Z,3,60,software
+c08,t11,2024-01-10T10:00:00Z,1,30,training
+c01,t12,2024-02-05T10:00:00Z,1,100,software
+c03,t13,2024-02-10T10:00:00Z,1,40,support
+c05,t14,2024-02-15T10:00:00Z,2,75,software
+c07,t15,2024-02-20T10:00:00Z,1,60,software
