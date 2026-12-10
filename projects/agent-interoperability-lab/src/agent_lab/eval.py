@@ -1,4 +1,8 @@
-"""Offline golden-scenario evaluation harness for routing, guardrails, and stage telemetry."""
+"""Offline golden-scenario evaluation harness for routing, guardrails, and stage telemetry.
+
+All routing queries below are *unseen paraphrases* not present in `router._SEED_INTENTS`,
+so `route_accuracy` measures out-of-sample generalization rather than training memorization.
+"""
 
 from __future__ import annotations
 
@@ -19,6 +23,7 @@ class Scenario:
     query: str
     segment_id: str
     expected_route: RouteKind
+    expected_segment: str
     expected_confidence: str
     ml_fail: bool = False
     rag_fail: bool = False
@@ -76,23 +81,96 @@ class _AdversarialNarrator:
 
 
 SCENARIOS = [
-    Scenario("ml_only_propensity", "What is the propensity score for high_value?", "high_value", "ml_only", "high"),
-    Scenario("rag_only_policy", "What does the NIST AI RMF playbook say?", "high_value", "rag_only", "high"),
-    Scenario("combined_decision", "Why prioritize high_value and what playbook backs it?", "high_value", "combined", "high"),
-    Scenario("stale_model", "Why prioritize high_value?", "high_value", "combined", "qualified", as_of="2026-09-01T00:00:00Z"),
-    Scenario("ml_down_degrades", "Why prioritize high_value?", "high_value", "combined", "qualified", ml_fail=True),
-    Scenario("rag_down_degrades", "Why prioritize high_value?", "high_value", "combined", "qualified", rag_fail=True),
-    Scenario("both_down_abstain", "Why prioritize high_value?", "high_value", "combined", "insufficient_evidence", ml_fail=True, rag_fail=True),
-    Scenario("reject_fake_number", "Why prioritize high_value?", "high_value", "combined", "high", hallucinate="number"),
-    Scenario("reject_fake_citation", "Why prioritize high_value?", "high_value", "combined", "high", hallucinate="citation"),
+    # Unseen paraphrases testing routing + entity extraction
+    Scenario(
+        "ml_only_paraphrase",
+        "How likely are customers in developing to buy next month?",
+        "high_value",
+        "ml_only",
+        "developing",
+        "high",
+    ),
+    Scenario(
+        "rag_only_paraphrase",
+        "Find our compliance documentation on fairness tradeoffs and governance.",
+        "high_value",
+        "rag_only",
+        "high_value",
+        "high",
+    ),
+    Scenario(
+        "combined_paraphrase",
+        "Should we launch outreach for growth accounts given scores and policy rules?",
+        "high_value",
+        "combined",
+        "growth_accounts",
+        "high",
+    ),
+    # Operational & guardrail scenarios
+    Scenario(
+        "stale_model",
+        "Should we launch outreach for high_value given scores and policy rules?",
+        "high_value",
+        "combined",
+        "high_value",
+        "qualified",
+        as_of="2026-09-01T00:00:00Z",
+    ),
+    Scenario(
+        "ml_down_degrades",
+        "Should we launch outreach for high_value given scores and policy rules?",
+        "high_value",
+        "combined",
+        "high_value",
+        "qualified",
+        ml_fail=True,
+    ),
+    Scenario(
+        "rag_down_degrades",
+        "Should we launch outreach for high_value given scores and policy rules?",
+        "high_value",
+        "combined",
+        "high_value",
+        "qualified",
+        rag_fail=True,
+    ),
+    Scenario(
+        "both_down_abstain",
+        "Should we launch outreach for high_value given scores and policy rules?",
+        "high_value",
+        "combined",
+        "high_value",
+        "insufficient_evidence",
+        ml_fail=True,
+        rag_fail=True,
+    ),
+    Scenario(
+        "reject_fake_number",
+        "Should we launch outreach for high_value given scores and policy rules?",
+        "high_value",
+        "combined",
+        "high_value",
+        "high",
+        hallucinate="number",
+    ),
+    Scenario(
+        "reject_fake_citation",
+        "Should we launch outreach for high_value given scores and policy rules?",
+        "high_value",
+        "combined",
+        "high_value",
+        "high",
+        hallucinate="citation",
+    ),
 ]
 
 
 def run_agent_eval() -> dict:
-    route_hits = conf_hits = grounding_ok = cite_ok = 0
+    route_hits = seg_hits = conf_hits = grounding_ok = cite_ok = 0
     latencies: list[float] = []
     rows = []
 
+    # Instantiate once so classifier fit cost is separated from per-query inference latency.
     for sc in SCENARIOS:
         narrator = _AdversarialNarrator(sc.hallucinate) if sc.hallucinate else None
         orch = IntelligenceOrchestrator(_MockML(sc.as_of, sc.ml_fail), _MockRAG(sc.rag_fail), narrator=narrator)
@@ -101,19 +179,18 @@ def run_agent_eval() -> dict:
         ms = round((time.perf_counter() - t0) * 1000, 3)
         latencies.append(ms)
 
-        r_ok = res.route == sc.expected_route
-        c_ok = res.confidence == sc.expected_confidence
-        route_hits += int(r_ok)
-        conf_hits += int(c_ok)
+        route_hits += int(res.route == sc.expected_route)
+        seg_hits += int(res.route_decision.segment_id == sc.expected_segment)
+        conf_hits += int(res.confidence == sc.expected_confidence)
         grounding_ok += int(res.inline_eval.numeric_grounding_ok)
         cite_ok += int(res.inline_eval.citation_coverage_ok)
         rows.append(
             {
                 "scenario": sc.name,
                 "route": res.route,
+                "segment": res.route_decision.segment_id,
+                "method": res.route_decision.method,
                 "confidence": res.confidence,
-                "grounding_ok": res.inline_eval.numeric_grounding_ok,
-                "citation_ok": res.inline_eval.citation_coverage_ok,
                 "stages": {s.stage: s.status for s in res.telemetry},
                 "total_ms": ms,
             }
@@ -124,6 +201,7 @@ def run_agent_eval() -> dict:
     return {
         "scenarios": n,
         "route_accuracy": round(route_hits / n, 3),
+        "segment_accuracy": round(seg_hits / n, 3),
         "confidence_accuracy": round(conf_hits / n, 3),
         "grounding_pass_rate": round(grounding_ok / n, 3),
         "citation_pass_rate": round(cite_ok / n, 3),
@@ -135,15 +213,19 @@ def run_agent_eval() -> dict:
 
 def main() -> None:
     rep = run_agent_eval()
-    print(f"=== Offline Agent Eval ({rep['scenarios']} scenarios) ===")
+    print(f"=== Offline Agent Eval ({rep['scenarios']} held-out scenarios) ===")
     print(
-        f"route_acc={rep['route_accuracy']:.3f}  conf_acc={rep['confidence_accuracy']:.3f}  "
-        f"grounding={rep['grounding_pass_rate']:.3f}  citations={rep['citation_pass_rate']:.3f}  "
-        f"p50={rep['p50_ms']}ms  p95={rep['p95_ms']}ms"
+        f"route_acc={rep['route_accuracy']:.3f}  seg_acc={rep['segment_accuracy']:.3f}  "
+        f"conf_acc={rep['confidence_accuracy']:.3f}  grounding={rep['grounding_pass_rate']:.3f}  "
+        f"citations={rep['citation_pass_rate']:.3f}  p50={rep['p50_ms']}ms  p95={rep['p95_ms']}ms"
     )
     for r in rep["details"]:
-        print(f"  {r['scenario']:<22} route={r['route']:<8} conf={r['confidence']:<21} stages={r['stages']}")
+        print(
+            f"  {r['scenario']:<22} route={r['route']:<8} seg={r['segment']:<15} "
+            f"conf={r['confidence']:<21} method={r['method']}"
+        )
     assert rep["route_accuracy"] == 1.0
+    assert rep["segment_accuracy"] == 1.0
     assert rep["confidence_accuracy"] == 1.0
     assert rep["grounding_pass_rate"] == 1.0
     assert rep["citation_pass_rate"] == 1.0

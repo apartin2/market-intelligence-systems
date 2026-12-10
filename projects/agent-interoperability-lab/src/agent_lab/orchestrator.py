@@ -1,3 +1,5 @@
+"""Intelligence orchestrator composing routed ML + RAG calls with telemetry and inline evals."""
+
 from __future__ import annotations
 
 import time
@@ -5,14 +7,20 @@ import uuid
 from datetime import datetime
 
 from .clients import MLClient, RAGClient
-from .contracts import AgentRecommendation, DocumentHit, InlineEvalResult, MLDecision, StageSpan
+from .contracts import (
+    AgentRecommendation,
+    DocumentHit,
+    InlineEvalResult,
+    MLDecision,
+    StageSpan,
+)
 from .guardrails import check_freshness, verify_citation_coverage, verify_numeric_grounding
-from .router import DeterministicRouter, Router
+from .router import IntentRouter, Router
 from .synthesizer import Narrator, grounded_narrative
 
 
 class IntelligenceOrchestrator:
-    """Routed direct-mode planner composing ML + RAG with stage telemetry and inline evals."""
+    """Direct-mode planner: route -> fetch evidence -> freshness gate -> synthesize -> inline eval."""
 
     def __init__(
         self,
@@ -25,7 +33,7 @@ class IntelligenceOrchestrator:
         self.ml = ml_client
         self.rag = rag_client
         self.narrator = narrator
-        self.router = router or DeterministicRouter()
+        self.router = router or IntentRouter()
         self.max_age_days = max_age_days
 
     def ask(
@@ -36,37 +44,70 @@ class IntelligenceOrchestrator:
         decision: MLDecision | None = None
         docs: list[DocumentHit] = []
 
+        # 1. Route the query and resolve any segment mentioned in natural language.
         t0 = time.perf_counter()
-        route = self.router.route(query)
-        spans.append(StageSpan(stage="route", status="ok", latency_ms=round((time.perf_counter() - t0) * 1000, 3), detail=route))
+        route_decision = self.router.route(query, default_segment_id=segment_id)
+        route = route_decision.route
+        target_segment = route_decision.segment_id
+        spans.append(
+            StageSpan(
+                stage="route",
+                status="ok",
+                latency_ms=round((time.perf_counter() - t0) * 1000, 3),
+                detail=f"{route} ({route_decision.method}, p={route_decision.confidence:.2f}, seg={target_segment})",
+            )
+        )
 
-        # 1. ML fetch
+        # 2. Fetch quantitative segment decision from the ML service when routed.
         if route in ("ml_only", "combined"):
             t0 = time.perf_counter()
             try:
-                decision = self.ml.get_segment_decision(segment_id)
-                spans.append(StageSpan(stage="ml_fetch", status="ok", latency_ms=round((time.perf_counter() - t0) * 1000, 3)))
+                decision = self.ml.get_segment_decision(target_segment)
+                spans.append(
+                    StageSpan(stage="ml_fetch", status="ok", latency_ms=round((time.perf_counter() - t0) * 1000, 3))
+                )
             except Exception as exc:  # noqa: BLE001 - degrade gracefully with explicit assumptions
-                spans.append(StageSpan(stage="ml_fetch", status="error", latency_ms=round((time.perf_counter() - t0) * 1000, 3), detail=type(exc).__name__))
+                spans.append(
+                    StageSpan(
+                        stage="ml_fetch",
+                        status="error",
+                        latency_ms=round((time.perf_counter() - t0) * 1000, 3),
+                        detail=type(exc).__name__,
+                    )
+                )
                 assumptions.append(f"ML_UNAVAILABLE: {type(exc).__name__}")
         else:
             spans.append(StageSpan(stage="ml_fetch", status="skipped", latency_ms=0.0, detail=f"route={route}"))
 
-        # 2. RAG fetch
+        # 3. Fetch qualitative evidence from the hybrid RAG service when routed.
         if route in ("rag_only", "combined"):
             t0 = time.perf_counter()
             try:
                 docs = self.rag.search(query, top_k=top_k)
-                spans.append(StageSpan(stage="rag_fetch", status="ok", latency_ms=round((time.perf_counter() - t0) * 1000, 3), detail=f"hits={len(docs)}"))
+                spans.append(
+                    StageSpan(
+                        stage="rag_fetch",
+                        status="ok",
+                        latency_ms=round((time.perf_counter() - t0) * 1000, 3),
+                        detail=f"hits={len(docs)}",
+                    )
+                )
             except Exception as exc:  # noqa: BLE001
-                spans.append(StageSpan(stage="rag_fetch", status="error", latency_ms=round((time.perf_counter() - t0) * 1000, 3), detail=type(exc).__name__))
+                spans.append(
+                    StageSpan(
+                        stage="rag_fetch",
+                        status="error",
+                        latency_ms=round((time.perf_counter() - t0) * 1000, 3),
+                        detail=type(exc).__name__,
+                    )
+                )
                 assumptions.append(f"RAG_UNAVAILABLE: {type(exc).__name__}")
             if not docs:
                 assumptions.append("NO_DOCUMENT_EVIDENCE: answer relies solely on model outputs if present.")
         else:
             spans.append(StageSpan(stage="rag_fetch", status="skipped", latency_ms=0.0, detail=f"route={route}"))
 
-        # 3. Freshness gate
+        # 4. Enforce model freshness (`as_of`) so stale predictions cannot be presented as high confidence.
         t0 = time.perf_counter()
         freshness_ok = True
         stale = False
@@ -75,11 +116,18 @@ class IntelligenceOrchestrator:
             if not freshness_ok:
                 stale = True
                 assumptions.append(f"STALE_MODEL_ARTIFACT: as_of is {age} days old (> {self.max_age_days}d).")
-            spans.append(StageSpan(stage="freshness_gate", status="ok", latency_ms=round((time.perf_counter() - t0) * 1000, 3), detail=f"age_days={age}"))
+            spans.append(
+                StageSpan(
+                    stage="freshness_gate",
+                    status="ok",
+                    latency_ms=round((time.perf_counter() - t0) * 1000, 3),
+                    detail=f"age_days={age}",
+                )
+            )
         else:
             spans.append(StageSpan(stage="freshness_gate", status="skipped", latency_ms=0.0))
 
-        # 4. Synthesis + fallback
+        # 5. Synthesize prose (deterministic template by default, or guarded LLM narrator).
         t0 = time.perf_counter()
         narrative, verified, rejected_nums, rejected_cites = grounded_narrative(query, decision, docs, self.narrator)
         if rejected_nums:
@@ -88,7 +136,7 @@ class IntelligenceOrchestrator:
             assumptions.append(f"NARRATOR_FALLBACK_CITATIONS: rejected invalid citations {rejected_cites}.")
         spans.append(StageSpan(stage="synthesis", status="ok", latency_ms=round((time.perf_counter() - t0) * 1000, 3)))
 
-        # 5. Inline eval gate on final output
+        # 6. Run final inline evals on the exact string returned to the caller.
         t0 = time.perf_counter()
         num_ok, bad_nums = verify_numeric_grounding(narrative, decision, docs)
         cite_ok, bad_cites = verify_citation_coverage(narrative, docs)
@@ -101,6 +149,7 @@ class IntelligenceOrchestrator:
         )
         spans.append(StageSpan(stage="inline_eval", status="ok", latency_ms=round((time.perf_counter() - t0) * 1000, 3)))
 
+        # Confidence reflects evidence completeness for the chosen route + model freshness.
         if decision is None and not docs:
             confidence = "insufficient_evidence"
         elif (route == "combined" and (decision is None or not docs)) or stale:
@@ -110,6 +159,7 @@ class IntelligenceOrchestrator:
 
         return AgentRecommendation(
             route=route,
+            route_decision=route_decision,
             recommendation=narrative,
             confidence=confidence,
             model_evidence=decision.model_dump() if decision else {},

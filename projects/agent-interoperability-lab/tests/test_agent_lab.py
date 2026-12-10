@@ -7,14 +7,17 @@ from agent_lab.contracts import DocumentHit, MLDecision
 from agent_lab.eval import run_agent_eval
 from agent_lab.guardrails import verify_citation_coverage, verify_numeric_grounding
 from agent_lab.orchestrator import IntelligenceOrchestrator
+from agent_lab.router import IntentRouter, StructuredLLMRouter
 
 
 class _FakeML:
     def __init__(self, as_of: str = "2026-12-01T00:00:00Z", fail: bool = False) -> None:
         self.as_of = as_of
         self.fail = fail
+        self.last_segment_id: str | None = None
 
     def get_segment_decision(self, segment_id: str) -> MLDecision:
+        self.last_segment_id = segment_id
         if self.fail:
             raise RuntimeError("ml down")
         return MLDecision(
@@ -59,21 +62,55 @@ class _HallucinatingCitationNarrator:
         return "Per [fabricated-doc-99], prioritize high_value."
 
 
+def test_intent_router_paraphrases_and_uncertainty_fallback():
+    router = IntentRouter()
+    r_ml = router.route("How likely are developing customers to convert next month?")
+    assert r_ml.route == "ml_only" and r_ml.segment_id == "developing"
+
+    r_rag = router.route("Find our compliance documentation on governance and fairness.")
+    assert r_rag.route == "rag_only"
+
+    # Completely ambiguous query should safely fall back to `combined`
+    r_ambig = router.route("hello")
+    assert r_ambig.route == "combined" and r_ambig.method == "fallback"
+
+
+def test_structured_llm_router_and_malformed_json_fallback():
+    valid_json = '{"route":"ml_only","segment_id":"at_risk","confidence":0.91,"method":"llm_structured","rationale":"asks score"}'
+    r_ok = StructuredLLMRouter(lambda _: valid_json).route("check at risk")
+    assert r_ok.route == "ml_only" and r_ok.segment_id == "at_risk" and r_ok.method == "llm_structured"
+
+    r_bad = StructuredLLMRouter(lambda _: "not valid json").route("What does the NIST playbook say?")
+    assert r_bad.route == "rag_only" and "fallback" in r_bad.rationale
+
+
 def test_combined_grounded_recommendation_and_telemetry():
-    orch = IntelligenceOrchestrator(_FakeML(), _FakeRAG())
-    res = orch.ask("Why prioritize high_value?", "high_value", now=datetime(2026, 12, 10, tzinfo=UTC))
+    ml = _FakeML()
+    orch = IntelligenceOrchestrator(ml, _FakeRAG())
+    res = orch.ask(
+        "Should we launch outreach for growth accounts given scores and policy rules?",
+        "high_value",
+        now=datetime(2026, 12, 10, tzinfo=UTC),
+    )
     assert res.route == "combined"
+    assert ml.last_segment_id == "growth_accounts"  # resolved from query text
     assert res.confidence == "high"
     assert res.grounding_verified is True
     assert res.inline_eval.numeric_grounding_ok and res.inline_eval.citation_coverage_ok
-    assert [s.stage for s in res.telemetry] == ["route", "ml_fetch", "rag_fetch", "freshness_gate", "synthesis", "inline_eval"]
+    assert [s.stage for s in res.telemetry] == [
+        "route",
+        "ml_fetch",
+        "rag_fetch",
+        "freshness_gate",
+        "synthesis",
+        "inline_eval",
+    ]
     assert all(s.status == "ok" for s in res.telemetry)
 
 
 def test_router_skips_unused_backend():
     orch = IntelligenceOrchestrator(_FakeML(fail=True), _FakeRAG())
-    # RAG-only question should skip ML completely instead of failing
-    res = orch.ask("What does the NIST playbook say?", "high_value", now=datetime(2026, 12, 10, tzinfo=UTC))
+    res = orch.ask("Find our compliance documentation on governance.", "high_value", now=datetime(2026, 12, 10, tzinfo=UTC))
     assert res.route == "rag_only"
     assert res.confidence == "high"
     ml_span = next(s for s in res.telemetry if s.stage == "ml_fetch")
@@ -82,7 +119,7 @@ def test_router_skips_unused_backend():
 
 def test_stale_model_downgrades_confidence():
     orch = IntelligenceOrchestrator(_FakeML(as_of="2026-09-01T00:00:00Z"), _FakeRAG(), max_age_days=30)
-    res = orch.ask("Why prioritize high_value?", "high_value", now=datetime(2026, 12, 10, tzinfo=UTC))
+    res = orch.ask("Should we launch outreach for high_value given scores and policy rules?", "high_value", now=datetime(2026, 12, 10, tzinfo=UTC))
     assert res.confidence == "qualified"
     assert res.inline_eval.freshness_ok is False
     assert any(a.startswith("STALE_MODEL_ARTIFACT") for a in res.assumptions)
@@ -90,7 +127,7 @@ def test_stale_model_downgrades_confidence():
 
 def test_graceful_degradation_when_backends_fail():
     orch = IntelligenceOrchestrator(_FakeML(fail=True), _FakeRAG(fail=True))
-    res = orch.ask("Why prioritize high_value?", "high_value")
+    res = orch.ask("Should we launch outreach for high_value given scores and policy rules?", "high_value")
     assert res.confidence == "insufficient_evidence"
     assert any(a.startswith("ML_UNAVAILABLE") for a in res.assumptions)
     assert any(a.startswith("RAG_UNAVAILABLE") for a in res.assumptions)
@@ -106,12 +143,12 @@ def test_hallucinated_numbers_and_citations_trigger_fallback():
     assert not c_ok and "fake-123" in c_bad
 
     orch1 = IntelligenceOrchestrator(_FakeML(), _FakeRAG(), narrator=_HallucinatingNumberNarrator())
-    r1 = orch1.ask("Why prioritize high_value?", "high_value", now=datetime(2026, 12, 10, tzinfo=UTC))
+    r1 = orch1.ask("Should we launch outreach for high_value given scores and policy rules?", "high_value", now=datetime(2026, 12, 10, tzinfo=UTC))
     assert r1.grounding_verified and "89.5%" not in r1.recommendation
     assert any(a.startswith("NARRATOR_FALLBACK_NUMBERS") for a in r1.assumptions)
 
     orch2 = IntelligenceOrchestrator(_FakeML(), _FakeRAG(), narrator=_HallucinatingCitationNarrator())
-    r2 = orch2.ask("Why prioritize high_value?", "high_value", now=datetime(2026, 12, 10, tzinfo=UTC))
+    r2 = orch2.ask("Should we launch outreach for high_value given scores and policy rules?", "high_value", now=datetime(2026, 12, 10, tzinfo=UTC))
     assert r2.grounding_verified and "fabricated-doc-99" not in r2.recommendation
     assert any(a.startswith("NARRATOR_FALLBACK_CITATIONS") for a in r2.assumptions)
 
@@ -119,6 +156,7 @@ def test_hallucinated_numbers_and_citations_trigger_fallback():
 def test_offline_agent_eval_passes():
     rep = run_agent_eval()
     assert rep["route_accuracy"] == 1.0
+    assert rep["segment_accuracy"] == 1.0
     assert rep["confidence_accuracy"] == 1.0
     assert rep["grounding_pass_rate"] == 1.0
     assert rep["citation_pass_rate"] == 1.0
@@ -128,7 +166,10 @@ def test_api_ask_endpoint():
     orch = IntelligenceOrchestrator(_FakeML(), _FakeRAG())
     client = TestClient(create_app(orchestrator=orch))
     assert client.get("/health").status_code == 200
-    r = client.post("/v1/ask", json={"query": "Why prioritize high_value?", "segment_id": "high_value"})
+    r = client.post(
+        "/v1/ask",
+        json={"query": "Should we launch outreach for high_value given scores and policy rules?", "segment_id": "high_value"},
+    )
     assert r.status_code == 200
     body = r.json()
     assert body["grounding_verified"] is True
