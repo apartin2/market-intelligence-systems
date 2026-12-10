@@ -3,7 +3,7 @@ from __future__ import annotations
 from typing import Protocol
 
 from .contracts import DocumentHit, MLDecision
-from .guardrails import verify_numeric_grounding
+from .guardrails import verify_citation_coverage, verify_numeric_grounding
 
 
 class Narrator(Protocol):
@@ -31,17 +31,21 @@ def deterministic_narrative(decision: MLDecision | None, docs: list[DocumentHit]
 
 def grounded_narrative(
     query: str, decision: MLDecision | None, docs: list[DocumentHit], narrator: Narrator | None = None
-) -> tuple[str, bool, list[str]]:
-    """Use optional LLM narrator, but reject and fall back if any ungrounded number is detected."""
+) -> tuple[str, bool, list[str], list[str]]:
+    """Use optional LLM narrator, falling back if any ungrounded number or invalid citation is found."""
     if narrator is None:
         text = deterministic_narrative(decision, docs)
-        ok, bad = verify_numeric_grounding(text, decision, docs)
-        return text, ok, bad
+        num_ok, bad_nums = verify_numeric_grounding(text, decision, docs)
+        cite_ok, bad_cites = verify_citation_coverage(text, docs)
+        return text, (num_ok and cite_ok), bad_nums, bad_cites
 
     candidate = narrator.narrate(query, decision, docs)
-    ok, bad = verify_numeric_grounding(candidate, decision, docs)
-    if ok:
-        return candidate, True, []
+    num_ok, bad_nums = verify_numeric_grounding(candidate, decision, docs)
+    cite_ok, bad_cites = verify_citation_coverage(candidate, docs)
+    if num_ok and cite_ok:
+        return candidate, True, [], []
+
     fallback = deterministic_narrative(decision, docs)
-    fb_ok, _ = verify_numeric_grounding(fallback, decision, docs)
-    return fallback, fb_ok, bad
+    fb_num, _ = verify_numeric_grounding(fallback, decision, docs)
+    fb_cite, _ = verify_citation_coverage(fallback, docs)
+    return fallback, (fb_num and fb_cite), bad_nums, bad_cites

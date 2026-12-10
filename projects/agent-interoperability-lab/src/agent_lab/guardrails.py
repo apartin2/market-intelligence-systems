@@ -6,6 +6,7 @@ from datetime import UTC, datetime
 from .contracts import DocumentHit, MLDecision
 
 _NUM_RE = re.compile(r"(?<![A-Za-z0-9_.-])(\d{1,3}(?:,\d{3})+|\d+(?:\.\d+)?)(%?)")
+_CITE_RE = re.compile(r"\[([A-Za-z0-9_.:/-]+)\]")
 
 
 def check_freshness(as_of: str, now: datetime | None = None, max_age_days: int = 30) -> tuple[bool, int]:
@@ -48,3 +49,10 @@ def verify_numeric_grounding(
         if num not in allowed and round(num, 2) not in allowed and round(num, 1) not in allowed:
             ungrounded.append(f"{raw}{pct}")
     return len(ungrounded) == 0, ungrounded
+
+
+def verify_citation_coverage(narrative: str, docs: list[DocumentHit]) -> tuple[bool, list[str]]:
+    """Ensure every `[doc_id]` cited in `narrative` matches a retrieved DocumentHit."""
+    valid_ids = {d.document_id for d in docs}
+    invalid = [cid for cid in _CITE_RE.findall(narrative) if cid not in valid_ids]
+    return len(invalid) == 0, invalid

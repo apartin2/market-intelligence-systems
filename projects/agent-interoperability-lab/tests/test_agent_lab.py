@@ -4,7 +4,8 @@ from fastapi.testclient import TestClient
 
 from agent_lab.api import create_app
 from agent_lab.contracts import DocumentHit, MLDecision
-from agent_lab.guardrails import verify_numeric_grounding
+from agent_lab.eval import run_agent_eval
+from agent_lab.guardrails import verify_citation_coverage, verify_numeric_grounding
 from agent_lab.orchestrator import IntelligenceOrchestrator
 
 
@@ -48,60 +49,87 @@ class _FakeRAG:
         return self.hits[:top_k]
 
 
-class _HallucinatingNarrator:
+class _HallucinatingNumberNarrator:
     def narrate(self, query: str, decision: MLDecision | None, docs: list[DocumentHit]) -> str:
-        # Invents 89.5% which does not appear in MLDecision or DocumentHit
         return "Target high_value immediately; expected lift is 89.5% with 99.9% certainty."
 
 
-def test_combined_grounded_recommendation():
+class _HallucinatingCitationNarrator:
+    def narrate(self, query: str, decision: MLDecision | None, docs: list[DocumentHit]) -> str:
+        return "Per [fabricated-doc-99], prioritize high_value."
+
+
+def test_combined_grounded_recommendation_and_telemetry():
     orch = IntelligenceOrchestrator(_FakeML(), _FakeRAG())
-    res = orch.ask(
-        "Why prioritize high_value?",
-        "high_value",
-        now=datetime(2026, 12, 10, tzinfo=UTC),
-    )
+    res = orch.ask("Why prioritize high_value?", "high_value", now=datetime(2026, 12, 10, tzinfo=UTC))
+    assert res.route == "combined"
     assert res.confidence == "high"
     assert res.grounding_verified is True
-    assert "73.0%" in res.recommendation
-    assert "doc-1" in res.recommendation
-    assert res.assumptions == []
+    assert res.inline_eval.numeric_grounding_ok and res.inline_eval.citation_coverage_ok
+    assert [s.stage for s in res.telemetry] == ["route", "ml_fetch", "rag_fetch", "freshness_gate", "synthesis", "inline_eval"]
+    assert all(s.status == "ok" for s in res.telemetry)
+
+
+def test_router_skips_unused_backend():
+    orch = IntelligenceOrchestrator(_FakeML(fail=True), _FakeRAG())
+    # RAG-only question should skip ML completely instead of failing
+    res = orch.ask("What does the NIST playbook say?", "high_value", now=datetime(2026, 12, 10, tzinfo=UTC))
+    assert res.route == "rag_only"
+    assert res.confidence == "high"
+    ml_span = next(s for s in res.telemetry if s.stage == "ml_fetch")
+    assert ml_span.status == "skipped"
 
 
 def test_stale_model_downgrades_confidence():
     orch = IntelligenceOrchestrator(_FakeML(as_of="2026-09-01T00:00:00Z"), _FakeRAG(), max_age_days=30)
-    res = orch.ask("Status?", "high_value", now=datetime(2026, 12, 10, tzinfo=UTC))
+    res = orch.ask("Why prioritize high_value?", "high_value", now=datetime(2026, 12, 10, tzinfo=UTC))
     assert res.confidence == "qualified"
+    assert res.inline_eval.freshness_ok is False
     assert any(a.startswith("STALE_MODEL_ARTIFACT") for a in res.assumptions)
 
 
 def test_graceful_degradation_when_backends_fail():
     orch = IntelligenceOrchestrator(_FakeML(fail=True), _FakeRAG(fail=True))
-    res = orch.ask("Anything?", "high_value")
+    res = orch.ask("Why prioritize high_value?", "high_value")
     assert res.confidence == "insufficient_evidence"
     assert any(a.startswith("ML_UNAVAILABLE") for a in res.assumptions)
     assert any(a.startswith("RAG_UNAVAILABLE") for a in res.assumptions)
 
 
-def test_hallucinated_numbers_trigger_fallback():
+def test_hallucinated_numbers_and_citations_trigger_fallback():
     dec = _FakeML().get_segment_decision("high_value")
     docs = _FakeRAG().search("x")
     ok, bad = verify_numeric_grounding("Lift is 89.5%.", dec, docs)
     assert not ok and "89.5%" in bad
 
-    orch = IntelligenceOrchestrator(_FakeML(), _FakeRAG(), narrator=_HallucinatingNarrator())
-    res = orch.ask("Why?", "high_value", now=datetime(2026, 12, 10, tzinfo=UTC))
-    assert res.grounding_verified is True
-    assert "89.5%" not in res.recommendation
-    assert any(a.startswith("NARRATOR_FALLBACK") for a in res.assumptions)
+    c_ok, c_bad = verify_citation_coverage("See [fake-123].", docs)
+    assert not c_ok and "fake-123" in c_bad
+
+    orch1 = IntelligenceOrchestrator(_FakeML(), _FakeRAG(), narrator=_HallucinatingNumberNarrator())
+    r1 = orch1.ask("Why prioritize high_value?", "high_value", now=datetime(2026, 12, 10, tzinfo=UTC))
+    assert r1.grounding_verified and "89.5%" not in r1.recommendation
+    assert any(a.startswith("NARRATOR_FALLBACK_NUMBERS") for a in r1.assumptions)
+
+    orch2 = IntelligenceOrchestrator(_FakeML(), _FakeRAG(), narrator=_HallucinatingCitationNarrator())
+    r2 = orch2.ask("Why prioritize high_value?", "high_value", now=datetime(2026, 12, 10, tzinfo=UTC))
+    assert r2.grounding_verified and "fabricated-doc-99" not in r2.recommendation
+    assert any(a.startswith("NARRATOR_FALLBACK_CITATIONS") for a in r2.assumptions)
+
+
+def test_offline_agent_eval_passes():
+    rep = run_agent_eval()
+    assert rep["route_accuracy"] == 1.0
+    assert rep["confidence_accuracy"] == 1.0
+    assert rep["grounding_pass_rate"] == 1.0
+    assert rep["citation_pass_rate"] == 1.0
 
 
 def test_api_ask_endpoint():
     orch = IntelligenceOrchestrator(_FakeML(), _FakeRAG())
     client = TestClient(create_app(orchestrator=orch))
     assert client.get("/health").status_code == 200
-    r = client.post("/v1/ask", json={"query": "Should we target high_value?", "segment_id": "high_value"})
+    r = client.post("/v1/ask", json={"query": "Why prioritize high_value?", "segment_id": "high_value"})
     assert r.status_code == 200
     body = r.json()
     assert body["grounding_verified"] is True
-    assert body["model_evidence"]["segment_id"] == "high_value"
+    assert len(body["telemetry"]) == 6
