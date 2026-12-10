@@ -9,7 +9,7 @@ This repository is the architectural hub for a three-project portfolio. It is de
 | System | Focus | Demonstrates |
 | --- | --- | --- |
 | [ML Intelligence Platform](projects/ml-intelligence-platform) | Propensity prediction and decisioning | Temporal validation, model operations, explainability |
-| [Production RAG Platform](docs/portfolio.md#2-production-rag-platform) | Evidence-grounded technical knowledge | Hybrid retrieval, citations, evaluation |
+| [Production RAG Platform](https://github.com/apartin2/cpu-hybrid-rag) | Evidence-grounded technical knowledge | Hybrid retrieval (BM25 + ONNX dense + RRF + rerank), tiered OCR, eval |
 | [Agent Interoperability Lab](docs/portfolio.md#3-agent-interoperability-lab) | Multi-agent decision workflows | MCP tools, A2A collaboration, observability |
 
 ```mermaid
@@ -43,7 +43,7 @@ The intended story is simple: predictive ML establishes a decision signal; produ
 
 ## Status
 
-This is the planning and architecture repository. The first implementation target is the ML Intelligence Platform. Project repositories will be linked here as they are created.
+This is the planning and architecture hub. Project 1 ([ML Intelligence Platform](projects/ml-intelligence-platform)) and Project 2 ([cpu-hybrid-rag](https://github.com/apartin2/cpu-hybrid-rag)) are active; Project 3 will compose them against the shared contracts.
 
 ## License
 
