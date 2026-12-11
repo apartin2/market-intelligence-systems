@@ -41,15 +41,16 @@ The evaluation set is manually curated and versioned. Deterministic retrieval me
 
 The lab consumes the two platforms through stable contracts. A planner delegates to a knowledge agent and an ML agent; a synthesis step returns a decision with both evidence types attached.
 
-- **MCP** exposes tools and resources to an agent.
-- **A2A** represents collaboration between agents.
-- **Direct mode** is the control: the planner calls platform APIs without an interoperability layer.
+- **Direct HTTP** is the control: the planner calls platform APIs without an orchestration framework or tool protocol.
+- **LangChain tools** wraps the same Pydantic contracts in an orchestration framework.
+- **MCP** exposes tools and resources through a standardized tool-interoperability protocol.
+- **A2A** (separate experiment) models agent-to-agent collaboration when multiple autonomous agents coordinate.
 
-The same scenario will be benchmarked in all three modes for latency, token cost, reliability, complexity, and failure modes.
+The same scenario will be benchmarked across Direct HTTP, LangChain, and MCP for latency, token cost, reliability, complexity, and failure modes.
 
 ## Delivery sequence
 
 1. Implement the ML platform through locally reproducible inference and evaluation.
 2. Implement RAG retrieval and evaluation before adding generation sophistication.
-3. Build the agent lab against stable contracts, beginning with direct mode.
-4. Add MCP and A2A modes only when their comparison is meaningful.
+3. Build the agent lab against stable contracts, beginning with Direct HTTP mode.
+4. Add LangChain and MCP adapters (and A2A separately) only when their comparison is meaningful.
