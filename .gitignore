@@ -9,6 +9,7 @@ __pycache__/
 # Data and secrets
 data/raw/
 data/processed/
+projects/*/data/
 .env
 artifacts/
 projects/*/artifacts/

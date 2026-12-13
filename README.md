@@ -1,5 +1,8 @@
 # Market Intelligence Systems
 
+[![ML platform checks](https://github.com/apartin2/market-intelligence-systems/actions/workflows/ml-platform.yml/badge.svg)](https://github.com/apartin2/market-intelligence-systems/actions/workflows/ml-platform.yml)
+[![Agent lab checks](https://github.com/apartin2/market-intelligence-systems/actions/workflows/agent-lab.yml/badge.svg)](https://github.com/apartin2/market-intelligence-systems/actions/workflows/agent-lab.yml)
+
 > A public portfolio of production-minded AI and ML systems for turning customer behavior and technical knowledge into defensible business decisions.
 
 This repository is the architectural hub for a three-project portfolio. It is deliberately built around a fictional market-intelligence domain so every example is public, reproducible, and independent of proprietary data.
@@ -10,7 +13,7 @@ This repository is the architectural hub for a three-project portfolio. It is de
 | --- | --- | --- |
 | [ML Intelligence Platform](projects/ml-intelligence-platform) | Propensity prediction and decisioning | Temporal validation, model operations, explainability |
 | [Production RAG Platform](https://github.com/apartin2/cpu-hybrid-rag) | Evidence-grounded technical knowledge | Hybrid retrieval (BM25 + ONNX dense + RRF + rerank), tiered OCR, eval |
-| [Agent Interoperability Lab](projects/agent-interoperability-lab) | Multi-agent decision workflows | Grounded ML + RAG synthesis, numeric verification, MCP / A2A |
+| [Agent Interoperability Lab](projects/agent-interoperability-lab) | Grounded intelligence layer | Direct HTTP routing, numeric & citation guardrails, stage telemetry (LangChain & MCP next) |
 
 ```mermaid
 flowchart TB
