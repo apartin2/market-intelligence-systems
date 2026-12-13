@@ -25,7 +25,14 @@ def create_app(orchestrator: IntelligenceOrchestrator | None = None) -> FastAPI:
 
     @app.post("/v1/ask", response_model=AgentRecommendation)
     def ask(req: AskRequest) -> AgentRecommendation:
-        return orch.ask(req.query, req.segment_id, top_k=req.top_k)
+        return orch.ask(
+            req.query,
+            req.segment_id,
+            top_k=req.top_k,
+            compare_segment_id=req.compare_segment_id,
+            conversion_value=req.conversion_value,
+            contact_cost=req.contact_cost,
+        )
 
     return app
 

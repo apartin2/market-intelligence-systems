@@ -71,10 +71,13 @@ class InlineEvalResult(BaseModel):
 
 
 class AskRequest(BaseModel):
-    """Inbound user query. `segment_id` acts as a fallback if none is mentioned in `query`."""
+    """Inbound user query. Optional unit-economics & comparison fields enable cross-signal arbitration."""
 
     query: str = Field(min_length=1, max_length=2000)
     segment_id: str = Field(default="high_value", min_length=1, max_length=128)
+    compare_segment_id: str | None = Field(default=None, min_length=1, max_length=128)
+    conversion_value: float | None = Field(default=None, gt=0)
+    contact_cost: float | None = Field(default=None, ge=0)
     top_k: int = Field(default=3, ge=1, le=20)
 
 
@@ -86,6 +89,8 @@ class AgentRecommendation(BaseModel):
     recommendation: str
     confidence: Literal["high", "qualified", "low", "insufficient_evidence"]
     model_evidence: dict[str, Any]
+    comparison_evidence: dict[str, Any] = Field(default_factory=dict)
+    decision_signals: dict[str, Any] = Field(default_factory=dict)
     document_evidence: list[dict[str, Any]]
     assumptions: list[str]
     run_id: str

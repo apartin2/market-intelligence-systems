@@ -214,3 +214,29 @@ def test_hex_chunk_ids_starting_with_digits_do_not_trigger_numeric_false_positiv
     assert res.grounding_verified is True
     assert res.inline_eval.numeric_grounding_ok is True
     assert res.inline_eval.ungrounded_numbers == []
+
+
+def test_cross_signal_unit_economics_and_segment_comparison():
+    class _TwoSegML(_FakeML):
+        def get_segment_decision(self, segment_id: str) -> MLDecision:
+            d = super().get_segment_decision(segment_id)
+            if segment_id == "developing":
+                return d.model_copy(update={"population": 25000, "mean_propensity": 0.0018, "top_decile_propensity": 0.0021})
+            return d.model_copy(update={"population": 10599, "mean_propensity": 0.0035, "top_decile_propensity": 0.0028})
+
+    orch = IntelligenceOrchestrator(_TwoSegML(), _FakeRAG())
+    res = orch.ask(
+        "Should we launch outreach for high_value given scores and policy rules?",
+        "high_value",
+        now=datetime(2026, 12, 10, tzinfo=UTC),
+        compare_segment_id="developing",
+        conversion_value=120.0,
+        contact_cost=0.50,
+    )
+    assert res.grounding_verified is True
+    assert res.decision_signals["breakeven_prob"] == 0.0042
+    assert res.decision_signals["mean_above_breakeven"] is False
+    assert res.decision_signals["preferred_segment"] == "high_value"
+    assert "EV-negative" in res.recommendation
+    assert "developing" in res.recommendation
+    assert any(a.startswith("UNIT_ECONOMICS_NEGATIVE") for a in res.assumptions)

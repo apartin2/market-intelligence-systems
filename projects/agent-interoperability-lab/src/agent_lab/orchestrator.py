@@ -6,6 +6,7 @@ import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
+from typing import Any
 
 from .clients import MLClient, RAGClient
 from .contracts import (
@@ -20,8 +21,37 @@ from .router import IntentRouter, Router
 from .synthesizer import Narrator, grounded_narrative
 
 
+def _compute_decision_signals(
+    decision: MLDecision | None,
+    comparison: MLDecision | None,
+    conversion_value: float | None,
+    contact_cost: float | None,
+) -> dict[str, Any]:
+    """Derive deterministic business-arbitration signals (unit economics & segment deltas)."""
+    signals: dict[str, Any] = {}
+    if decision is not None and conversion_value is not None and contact_cost is not None:
+        breakeven = contact_cost / conversion_value
+        ev_per_contact = decision.mean_propensity * conversion_value - contact_cost
+        signals.update(
+            {
+                "conversion_value": round(conversion_value, 2),
+                "contact_cost": round(contact_cost, 2),
+                "breakeven_prob": round(breakeven, 4),
+                "mean_above_breakeven": decision.mean_propensity >= breakeven,
+                "top_decile_above_breakeven": decision.top_decile_propensity >= breakeven,
+                "expected_ev_per_contact": round(ev_per_contact, 2),
+            }
+        )
+    if decision is not None and comparison is not None:
+        signals["propensity_delta"] = round(decision.mean_propensity - comparison.mean_propensity, 4)
+        signals["preferred_segment"] = (
+            decision.segment_id if decision.mean_propensity >= comparison.mean_propensity else comparison.segment_id
+        )
+    return signals
+
+
 class IntelligenceOrchestrator:
-    """Direct-mode planner: route -> fetch evidence -> freshness gate -> synthesize -> inline eval."""
+    """Direct-mode planner: route -> parallel fetch -> arbitration & freshness -> synthesize -> inline eval."""
 
     def __init__(
         self,
@@ -38,11 +68,19 @@ class IntelligenceOrchestrator:
         self.max_age_days = max_age_days
 
     def ask(
-        self, query: str, segment_id: str, top_k: int = 3, now: datetime | None = None
+        self,
+        query: str,
+        segment_id: str,
+        top_k: int = 3,
+        now: datetime | None = None,
+        compare_segment_id: str | None = None,
+        conversion_value: float | None = None,
+        contact_cost: float | None = None,
     ) -> AgentRecommendation:
         spans: list[StageSpan] = []
         assumptions: list[str] = []
         decision: MLDecision | None = None
+        comparison: MLDecision | None = None
         docs: list[DocumentHit] = []
 
         # 1. Route the query and resolve any segment mentioned in natural language.
@@ -59,17 +97,17 @@ class IntelligenceOrchestrator:
             )
         )
 
-        # 2. Fetch quantitative ML decision and qualitative RAG evidence (in parallel when combined).
-        def _fetch_ml() -> tuple[MLDecision | None, StageSpan, str | None]:
+        # 2. Fetch quantitative ML decision(s) and qualitative RAG evidence (concurrently when combined).
+        def _fetch_ml(seg: str, stage_name: str = "ml_fetch") -> tuple[MLDecision | None, StageSpan, str | None]:
             t_ml = time.perf_counter()
             try:
-                dec = self.ml.get_segment_decision(target_segment)
-                return dec, StageSpan(stage="ml_fetch", status="ok", latency_ms=round((time.perf_counter() - t_ml) * 1000, 3)), None
+                dec = self.ml.get_segment_decision(seg)
+                return dec, StageSpan(stage=stage_name, status="ok", latency_ms=round((time.perf_counter() - t_ml) * 1000, 3), detail=seg), None
             except Exception as exc:  # noqa: BLE001 - degrade gracefully with explicit assumptions
                 return (
                     None,
-                    StageSpan(stage="ml_fetch", status="error", latency_ms=round((time.perf_counter() - t_ml) * 1000, 3), detail=type(exc).__name__),
-                    f"ML_UNAVAILABLE: {type(exc).__name__}",
+                    StageSpan(stage=stage_name, status="error", latency_ms=round((time.perf_counter() - t_ml) * 1000, 3), detail=type(exc).__name__),
+                    f"ML_UNAVAILABLE({seg}): {type(exc).__name__}",
                 )
 
         def _fetch_rag() -> tuple[list[DocumentHit], StageSpan, list[str]]:
@@ -86,30 +124,42 @@ class IntelligenceOrchestrator:
                 notes.append("NO_DOCUMENT_EVIDENCE: answer relies solely on model outputs if present.")
             return hits, span, notes
 
-        if route == "combined":
-            with ThreadPoolExecutor(max_workers=2) as pool:
-                f_ml = pool.submit(_fetch_ml)
-                f_rag = pool.submit(_fetch_rag)
-                decision, ml_span, ml_note = f_ml.result()
-                docs, rag_span, rag_notes = f_rag.result()
-            spans.extend([ml_span, rag_span])
-            if ml_note:
-                assumptions.append(ml_note)
-            assumptions.extend(rag_notes)
-        elif route == "ml_only":
-            decision, ml_span, ml_note = _fetch_ml()
-            spans.append(ml_span)
-            if ml_note:
-                assumptions.append(ml_note)
-            spans.append(StageSpan(stage="rag_fetch", status="skipped", latency_ms=0.0, detail=f"route={route}"))
-        else:
-            spans.append(StageSpan(stage="ml_fetch", status="skipped", latency_ms=0.0, detail=f"route={route}"))
-            docs, rag_span, rag_notes = _fetch_rag()
-            spans.append(rag_span)
-            assumptions.extend(rag_notes)
+        need_ml = route in ("ml_only", "combined") or compare_segment_id is not None
+        need_rag = route in ("rag_only", "combined")
 
-        # 4. Enforce model freshness (`as_of`) so stale predictions cannot be presented as high confidence.
+        with ThreadPoolExecutor(max_workers=3) as pool:
+            f_ml = pool.submit(_fetch_ml, target_segment, "ml_fetch") if need_ml else None
+            f_cmp = pool.submit(_fetch_ml, compare_segment_id, "ml_compare_fetch") if (need_ml and compare_segment_id) else None
+            f_rag = pool.submit(_fetch_rag) if need_rag else None
+
+            if f_ml is not None:
+                decision, ml_span, ml_note = f_ml.result()
+                spans.append(ml_span)
+                if ml_note:
+                    assumptions.append(ml_note)
+            else:
+                spans.append(StageSpan(stage="ml_fetch", status="skipped", latency_ms=0.0, detail=f"route={route}"))
+
+            if f_cmp is not None:
+                comparison, cmp_span, cmp_note = f_cmp.result()
+                spans.append(cmp_span)
+                if cmp_note:
+                    assumptions.append(cmp_note)
+
+            if f_rag is not None:
+                docs, rag_span, rag_notes = f_rag.result()
+                spans.append(rag_span)
+                assumptions.extend(rag_notes)
+            else:
+                spans.append(StageSpan(stage="rag_fetch", status="skipped", latency_ms=0.0, detail=f"route={route}"))
+
+        # 3. Compute cross-signal arbitration (unit economics + segment comparison) & enforce freshness.
         t0 = time.perf_counter()
+        decision_signals = _compute_decision_signals(decision, comparison, conversion_value, contact_cost)
+        if decision_signals.get("breakeven_prob") is not None and not decision_signals.get("mean_above_breakeven"):
+            assumptions.append(
+                f"UNIT_ECONOMICS_NEGATIVE: mean_propensity ({decision.mean_propensity:.2%}) < breakeven ({decision_signals['breakeven_prob']:.2%})."
+            )
         freshness_ok = True
         stale = False
         if decision is not None:
@@ -128,18 +178,22 @@ class IntelligenceOrchestrator:
         else:
             spans.append(StageSpan(stage="freshness_gate", status="skipped", latency_ms=0.0))
 
-        # 5. Synthesize prose (deterministic template by default, or guarded LLM narrator).
+        # 4. Synthesize decision brief (deterministic template by default, or guarded LLM narrator).
         t0 = time.perf_counter()
-        narrative, verified, rejected_nums, rejected_cites = grounded_narrative(query, decision, docs, self.narrator)
+        narrative, verified, rejected_nums, rejected_cites = grounded_narrative(
+            query, decision, docs, self.narrator, comparison=comparison, signals=decision_signals
+        )
         if rejected_nums:
             assumptions.append(f"NARRATOR_FALLBACK_NUMBERS: rejected ungrounded numbers {rejected_nums}.")
         if rejected_cites:
             assumptions.append(f"NARRATOR_FALLBACK_CITATIONS: rejected invalid citations {rejected_cites}.")
         spans.append(StageSpan(stage="synthesis", status="ok", latency_ms=round((time.perf_counter() - t0) * 1000, 3)))
 
-        # 6. Run final inline evals on the exact string returned to the caller.
+        # 5. Run final inline evals on the exact string returned to the caller.
         t0 = time.perf_counter()
-        num_ok, bad_nums = verify_numeric_grounding(narrative, decision, docs)
+        num_ok, bad_nums = verify_numeric_grounding(
+            narrative, decision, docs, comparison=comparison, signals=decision_signals
+        )
         cite_ok, bad_cites = verify_citation_coverage(narrative, docs)
         inline_eval = InlineEvalResult(
             freshness_ok=freshness_ok,
@@ -150,7 +204,6 @@ class IntelligenceOrchestrator:
         )
         spans.append(StageSpan(stage="inline_eval", status="ok", latency_ms=round((time.perf_counter() - t0) * 1000, 3)))
 
-        # Confidence reflects evidence completeness for the chosen route + model freshness.
         if decision is None and not docs:
             confidence = "insufficient_evidence"
         elif (route == "combined" and (decision is None or not docs)) or stale:
@@ -164,6 +217,8 @@ class IntelligenceOrchestrator:
             recommendation=narrative,
             confidence=confidence,
             model_evidence=decision.model_dump() if decision else {},
+            comparison_evidence=comparison.model_dump() if comparison else {},
+            decision_signals=decision_signals,
             document_evidence=[d.model_dump() for d in docs],
             assumptions=assumptions,
             run_id=f"run_{uuid.uuid4().hex[:12]}",

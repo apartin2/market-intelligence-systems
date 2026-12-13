@@ -12,6 +12,8 @@ from __future__ import annotations
 import re
 from datetime import UTC, datetime
 
+from typing import Any
+
 from .contracts import DocumentHit, MLDecision
 
 # Match integers, comma-grouped numbers, decimals, and percentages (not embedded in hex/alnum IDs).
@@ -30,18 +32,31 @@ def check_freshness(as_of: str, now: datetime | None = None, max_age_days: int =
     return age_days <= max_age_days, age_days
 
 
-def _allowed_numbers(decision: MLDecision | None, docs: list[DocumentHit]) -> set[float]:
+def _allowed_numbers(
+    decision: MLDecision | None,
+    docs: list[DocumentHit],
+    comparison: MLDecision | None = None,
+    signals: dict[str, Any] | None = None,
+) -> set[float]:
     """Collect the exact numeric values (plus percentage equivalents) present in verified evidence."""
     allowed: set[float] = set()
-    if decision is not None:
-        for val in (decision.population, decision.mean_propensity, decision.top_decile_propensity):
+    for dec in (decision, comparison):
+        if dec is None:
+            continue
+        for val in (dec.population, dec.mean_propensity, dec.top_decile_propensity):
             allowed.add(round(float(val), 4))
-            # Propensities (e.g. 0.73) are commonly formatted as percentages (73.0% or 73%).
+            # Propensities (e.g. 0.73) are commonly formatted as percentages (73.0%, 73%, or 0.35%).
             allowed.add(round(float(val) * 100.0, 2))
             allowed.add(round(float(val) * 100.0, 1))
-        for text in (decision.model_version, decision.as_of, *decision.reason_codes):
+        for text in (dec.model_version, dec.as_of, *dec.reason_codes):
             for raw, _ in _NUM_RE.findall(text):
                 allowed.add(round(float(raw.replace(",", "")), 4))
+    if signals:
+        for val in signals.values():
+            if isinstance(val, (int, float)) and not isinstance(val, bool):
+                allowed.add(round(abs(float(val)), 4))
+                allowed.add(round(abs(float(val)) * 100.0, 2))
+                allowed.add(round(abs(float(val)) * 100.0, 1))
     for d in docs:
         if d.page is not None:
             allowed.add(float(d.page))
@@ -52,12 +67,16 @@ def _allowed_numbers(decision: MLDecision | None, docs: list[DocumentHit]) -> se
 
 
 def verify_numeric_grounding(
-    narrative: str, decision: MLDecision | None, docs: list[DocumentHit]
+    narrative: str,
+    decision: MLDecision | None,
+    docs: list[DocumentHit],
+    comparison: MLDecision | None = None,
+    signals: dict[str, Any] | None = None,
 ) -> tuple[bool, list[str]]:
-    """Verify every numeric token in `narrative` traces back to `MLDecision` or `DocumentHit`."""
+    """Verify every numeric token in `narrative` traces back to `MLDecision`, `signals`, or `DocumentHit`."""
     # Strip [doc_id] citations first; citation IDs are validated by `verify_citation_coverage`.
     prose = _CITE_RE.sub("", narrative)
-    allowed = _allowed_numbers(decision, docs)
+    allowed = _allowed_numbers(decision, docs, comparison=comparison, signals=signals)
     ungrounded: list[str] = []
     for raw, pct in _NUM_RE.findall(prose):
         num = round(float(raw.replace(",", "")), 4)
