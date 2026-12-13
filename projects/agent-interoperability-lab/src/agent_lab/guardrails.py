@@ -14,8 +14,8 @@ from datetime import UTC, datetime
 
 from .contracts import DocumentHit, MLDecision
 
-# Match integers, comma-grouped numbers, decimals, and percentages when not embedded in identifiers.
-_NUM_RE = re.compile(r"(?<![A-Za-z0-9_.-])(\d{1,3}(?:,\d{3})+|\d+(?:\.\d+)?)(%?)")
+# Match integers, comma-grouped numbers, decimals, and percentages (not embedded in hex/alnum IDs).
+_NUM_RE = re.compile(r"(?<![A-Za-z0-9_.-])(\d{1,3}(?:,\d{3})+|\d+(?:\.\d+)?)(%?)(?![A-Za-z_])")
 # Match bracketed citation IDs such as [doc-1] or [chunk_abc-0] (ignores multi-word metadata notes).
 _CITE_RE = re.compile(r"\[([A-Za-z0-9_.:/-]+)\]")
 
@@ -55,9 +55,11 @@ def verify_numeric_grounding(
     narrative: str, decision: MLDecision | None, docs: list[DocumentHit]
 ) -> tuple[bool, list[str]]:
     """Verify every numeric token in `narrative` traces back to `MLDecision` or `DocumentHit`."""
+    # Strip [doc_id] citations first; citation IDs are validated by `verify_citation_coverage`.
+    prose = _CITE_RE.sub("", narrative)
     allowed = _allowed_numbers(decision, docs)
     ungrounded: list[str] = []
-    for raw, pct in _NUM_RE.findall(narrative):
+    for raw, pct in _NUM_RE.findall(prose):
         num = round(float(raw.replace(",", "")), 4)
         if num not in allowed and round(num, 2) not in allowed and round(num, 1) not in allowed:
             ungrounded.append(f"{raw}{pct}")

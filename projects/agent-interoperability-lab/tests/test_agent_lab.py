@@ -190,3 +190,27 @@ def test_rare_event_probability_formatting_stays_grounded():
     )
     assert "0.35%" in res.recommendation and "0.28%" in res.recommendation
     assert res.grounding_verified is True
+
+
+def test_hex_chunk_ids_starting_with_digits_do_not_trigger_numeric_false_positives():
+    class _HexRAG(_FakeRAG):
+        def search(self, query: str, top_k: int = 3) -> list[DocumentHit]:
+            return [
+                DocumentHit(
+                    document_id="3ceb82cc5727-95",
+                    title="nist-ai-rmf-1.0.pdf",
+                    excerpt="Risk profile guidance.",
+                    score=0.027,
+                    page=38,
+                )
+            ]
+
+    orch = IntelligenceOrchestrator(_FakeML(), _HexRAG())
+    res = orch.ask(
+        "Should we launch outreach for high_value given scores and policy rules?",
+        "high_value",
+        now=datetime(2026, 12, 10, tzinfo=UTC),
+    )
+    assert res.grounding_verified is True
+    assert res.inline_eval.numeric_grounding_ok is True
+    assert res.inline_eval.ungrounded_numbers == []
