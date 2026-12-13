@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import time
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 
 from .clients import MLClient, RAGClient
@@ -58,54 +59,54 @@ class IntelligenceOrchestrator:
             )
         )
 
-        # 2. Fetch quantitative segment decision from the ML service when routed.
-        if route in ("ml_only", "combined"):
-            t0 = time.perf_counter()
+        # 2. Fetch quantitative ML decision and qualitative RAG evidence (in parallel when combined).
+        def _fetch_ml() -> tuple[MLDecision | None, StageSpan, str | None]:
+            t_ml = time.perf_counter()
             try:
-                decision = self.ml.get_segment_decision(target_segment)
-                spans.append(
-                    StageSpan(stage="ml_fetch", status="ok", latency_ms=round((time.perf_counter() - t0) * 1000, 3))
-                )
+                dec = self.ml.get_segment_decision(target_segment)
+                return dec, StageSpan(stage="ml_fetch", status="ok", latency_ms=round((time.perf_counter() - t_ml) * 1000, 3)), None
             except Exception as exc:  # noqa: BLE001 - degrade gracefully with explicit assumptions
-                spans.append(
-                    StageSpan(
-                        stage="ml_fetch",
-                        status="error",
-                        latency_ms=round((time.perf_counter() - t0) * 1000, 3),
-                        detail=type(exc).__name__,
-                    )
+                return (
+                    None,
+                    StageSpan(stage="ml_fetch", status="error", latency_ms=round((time.perf_counter() - t_ml) * 1000, 3), detail=type(exc).__name__),
+                    f"ML_UNAVAILABLE: {type(exc).__name__}",
                 )
-                assumptions.append(f"ML_UNAVAILABLE: {type(exc).__name__}")
+
+        def _fetch_rag() -> tuple[list[DocumentHit], StageSpan, list[str]]:
+            t_rag = time.perf_counter()
+            notes: list[str] = []
+            try:
+                hits = self.rag.search(query, top_k=top_k)
+                span = StageSpan(stage="rag_fetch", status="ok", latency_ms=round((time.perf_counter() - t_rag) * 1000, 3), detail=f"hits={len(hits)}")
+            except Exception as exc:  # noqa: BLE001
+                hits = []
+                span = StageSpan(stage="rag_fetch", status="error", latency_ms=round((time.perf_counter() - t_rag) * 1000, 3), detail=type(exc).__name__)
+                notes.append(f"RAG_UNAVAILABLE: {type(exc).__name__}")
+            if not hits:
+                notes.append("NO_DOCUMENT_EVIDENCE: answer relies solely on model outputs if present.")
+            return hits, span, notes
+
+        if route == "combined":
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                f_ml = pool.submit(_fetch_ml)
+                f_rag = pool.submit(_fetch_rag)
+                decision, ml_span, ml_note = f_ml.result()
+                docs, rag_span, rag_notes = f_rag.result()
+            spans.extend([ml_span, rag_span])
+            if ml_note:
+                assumptions.append(ml_note)
+            assumptions.extend(rag_notes)
+        elif route == "ml_only":
+            decision, ml_span, ml_note = _fetch_ml()
+            spans.append(ml_span)
+            if ml_note:
+                assumptions.append(ml_note)
+            spans.append(StageSpan(stage="rag_fetch", status="skipped", latency_ms=0.0, detail=f"route={route}"))
         else:
             spans.append(StageSpan(stage="ml_fetch", status="skipped", latency_ms=0.0, detail=f"route={route}"))
-
-        # 3. Fetch qualitative evidence from the hybrid RAG service when routed.
-        if route in ("rag_only", "combined"):
-            t0 = time.perf_counter()
-            try:
-                docs = self.rag.search(query, top_k=top_k)
-                spans.append(
-                    StageSpan(
-                        stage="rag_fetch",
-                        status="ok",
-                        latency_ms=round((time.perf_counter() - t0) * 1000, 3),
-                        detail=f"hits={len(docs)}",
-                    )
-                )
-            except Exception as exc:  # noqa: BLE001
-                spans.append(
-                    StageSpan(
-                        stage="rag_fetch",
-                        status="error",
-                        latency_ms=round((time.perf_counter() - t0) * 1000, 3),
-                        detail=type(exc).__name__,
-                    )
-                )
-                assumptions.append(f"RAG_UNAVAILABLE: {type(exc).__name__}")
-            if not docs:
-                assumptions.append("NO_DOCUMENT_EVIDENCE: answer relies solely on model outputs if present.")
-        else:
-            spans.append(StageSpan(stage="rag_fetch", status="skipped", latency_ms=0.0, detail=f"route={route}"))
+            docs, rag_span, rag_notes = _fetch_rag()
+            spans.append(rag_span)
+            assumptions.extend(rag_notes)
 
         # 4. Enforce model freshness (`as_of`) so stale predictions cannot be presented as high confidence.
         t0 = time.perf_counter()

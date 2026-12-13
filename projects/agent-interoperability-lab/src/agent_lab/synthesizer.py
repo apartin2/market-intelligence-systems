@@ -10,6 +10,11 @@ class Narrator(Protocol):
     def narrate(self, query: str, decision: MLDecision | None, docs: list[DocumentHit]) -> str: ...
 
 
+def _fmt_pct(p: float) -> str:
+    """Keep 2 decimals on rare-event probabilities (<5%) so 0.35% does not round to 0.4%."""
+    return f"{p:.2%}" if abs(p) < 0.05 else f"{p:.1%}"
+
+
 def deterministic_narrative(decision: MLDecision | None, docs: list[DocumentHit]) -> str:
     """Zero-LLM synthesis using only verified model outputs and retrieved citations."""
     parts: list[str] = []
@@ -17,7 +22,7 @@ def deterministic_narrative(decision: MLDecision | None, docs: list[DocumentHit]
         reasons = ", ".join(decision.reason_codes) if decision.reason_codes else "none"
         parts.append(
             f"Segment '{decision.segment_id}' (population {decision.population:,}, "
-            f"mean propensity {decision.mean_propensity:.1%}, top-decile {decision.top_decile_propensity:.1%}) "
+            f"mean propensity {_fmt_pct(decision.mean_propensity)}, top-decile {_fmt_pct(decision.top_decile_propensity)}) "
             f"is {decision.priority} priority ({decision.recommendation}); "
             f"drivers: {reasons} [model {decision.model_version}, as_of {decision.as_of}]."
         )

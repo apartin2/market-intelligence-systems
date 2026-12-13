@@ -174,3 +174,19 @@ def test_api_ask_endpoint():
     body = r.json()
     assert body["grounding_verified"] is True
     assert len(body["telemetry"]) == 6
+
+
+def test_rare_event_probability_formatting_stays_grounded():
+    class _RareML(_FakeML):
+        def get_segment_decision(self, segment_id: str) -> MLDecision:
+            d = super().get_segment_decision(segment_id)
+            return d.model_copy(update={"mean_propensity": 0.0035, "top_decile_propensity": 0.0028})
+
+    orch = IntelligenceOrchestrator(_RareML(), _FakeRAG())
+    res = orch.ask(
+        "Should we launch outreach for high_value given scores and policy rules?",
+        "high_value",
+        now=datetime(2026, 12, 10, tzinfo=UTC),
+    )
+    assert "0.35%" in res.recommendation and "0.28%" in res.recommendation
+    assert res.grounding_verified is True

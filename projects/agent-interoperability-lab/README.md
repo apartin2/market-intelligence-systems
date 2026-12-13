@@ -33,5 +33,5 @@ AgentRecommendation (route_decision, inline_eval, telemetry: StageSpan[], assump
 python -m pip install -e ".[dev]"
 pytest -q
 python -m agent_lab.eval          # held-out routing, guardrail, and telemetry harness
-uvicorn agent_lab.api:app --factory --port 8002
+uvicorn agent_lab.api:app --port 8002
 ```

@@ -27,7 +27,7 @@ python -m venv .venv
   --transactions tests/fixtures/transactions.csv \
   --as-of 2024-02-01T00:00:00Z \
   --artifact-dir artifacts
-.venv\Scripts\uvicorn ml_intelligence.api:app --factory --port 8000
+.venv\Scripts\uvicorn ml_intelligence.api:app --port 8000
 ```
 
 Then open `http://127.0.0.1:8000/docs` or call:
